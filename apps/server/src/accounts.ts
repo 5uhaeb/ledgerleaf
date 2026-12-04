@@ -140,10 +140,7 @@ function signedSession(request: FastifyRequest) {
 
 export async function rateKey(request: FastifyRequest) {
   const session = await signedSession(request);
-  if (session) return 'user:' + session.user;
-  const email = typeof (request.body as { email?: unknown } | undefined)?.email === 'string'
-    ? (request.body as { email: string }).email.trim().toLowerCase() : '';
-  return email ? `ip:${request.ip}:${email}` : 'ip:' + request.ip;
+  return session ? 'user:' + session.user : 'ip:' + request.ip;
 }
 
 export async function identity(request: FastifyRequest, mutate = false) {
