@@ -1,3 +1,0 @@
-Date,Description,Amount,Account,Currency,ID
-2026-02-10,Transfer to Savings,-75.00,Checking,USD,fixture-transfer-out
-2026-02-10,Transfer from Checking,75.00,Savings,USD,fixture-transfer-in

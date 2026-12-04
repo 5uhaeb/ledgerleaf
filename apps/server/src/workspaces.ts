@@ -180,11 +180,16 @@ export async function workspaceRoutes(app: FastifyInstance) {
     await addUsage(tx, org, 'ai');
     const prompt = message.toLowerCase();
     if (/\b(summarize|summary|spending totals)\b/.test(prompt)) {
-      const totals = await rows<{ currency: string; count: string; net: string }>(tx, sql`
-        SELECT line->>'currency' AS currency,count(*)::text AS count,sum((line->>'amount')::numeric)::text AS net
+      const totals = await rows<{ currency: string; count: string; net: string; income: string; expense: string }>(tx, sql`
+        SELECT line->>'currency' AS currency,count(*)::text AS count,sum(amount)::text AS net,
+          sum(greatest(amount,0))::text AS income, sum(greatest(-amount,0))::text AS expense
         FROM (SELECT statement FROM imports WHERE org_id=${org} AND state='IMPORTED' ORDER BY updated_at DESC LIMIT 100) recent
-        CROSS JOIN LATERAL jsonb_array_elements(statement->'lines') line WHERE line->>'excluded'='false' GROUP BY 1 ORDER BY 1`);
-      const answer = totals.length ? totals.map(({ currency, count, net }) => `${currency} net movement ${formatMoney(BigInt(net), currency)} across ${count} entries.`).join(' ')
+        CROSS JOIN LATERAL jsonb_array_elements(statement->'lines') line
+        CROSS JOIN LATERAL (SELECT (line->>'amount')::numeric AS amount) units
+        WHERE line->>'excluded'='false' AND NOT coalesce(line->'transfer'->>'confirmed'='true',false) GROUP BY 1 ORDER BY 1`);
+      const answer = totals.length ? totals.map(({ currency, count, net, income, expense }) =>
+        `${currency} net movement ${formatMoney(BigInt(net), currency)} across ${count} entries. Inflows ${formatMoney(BigInt(income), currency)}. Outflows ${formatMoney(BigInt(expense), currency)}.`).join(' ') +
+        ' Based on up to 100 recent shared imports. Confirmed transfers are excluded.'
         : 'This workspace has no completed shared imports to summarize.';
       return { answer, provider: 'Deterministic local assistant' };
     }

@@ -14,6 +14,8 @@ const mappedFields = [
 const activeJobs = ['CREATED', 'VALIDATING', 'EXTRACTING', 'NORMALIZING', 'IMPORTING'];
 const moneyNumber = (amount: number, currency: string) => formatMoney(amount, currency).replace(/[^0-9.-]/g, '');
 const pageSize = 40;
+const matches = (line: Line, search: string) =>
+  [line.description, line.category, line.sourceAccount].some((value) => value.toLowerCase().includes(search));
 
 function ColumnMapping({ headers, mapping, update }: { headers: string[]; mapping: Partial<Mapping>; update: (mapping: Partial<Mapping>) => void }) {
   return <fieldset className="mapping"><legend>Map CSV columns</legend><div className="form-grid three">
@@ -119,6 +121,8 @@ export function Review({ view }: { view: View }) {
   const [draft, setDraft] = useState<Draft>(), [job, setJob] = useState<Job>(), [statement, setStatement] = useState<Statement>();
   const [error, setError] = useState(''), [success, setSuccess] = useState(''), [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(new Set<string>()), [page, setPage] = useState(0);
+  const [search, setSearch] = useState(''), [attentionOnly, setAttentionOnly] = useState(false);
+  const [invalidAmounts, setInvalidAmounts] = useState<Record<string, string>>({});
   const [opening, setOpening] = useState(''), [closing, setClosing] = useState('');
   const [connection, setConnection] = useState(''), [mapping, setMapping] = useState<Record<string, string>>({});
   const [columns, setColumns] = useState<Partial<Mapping>>({});
@@ -131,6 +135,10 @@ export function Review({ view }: { view: View }) {
   const selectedConnection = view.connections.find((item) => item.id === connection);
   const sourceAccounts = useMemo(() => [...new Set(statement?.lines.filter((line) => !line.excluded).map((line) => line.sourceAccount))], [statement]);
   const included = useMemo(() => statement?.lines.filter((line) => !line.excluded).length ?? 0, [statement]);
+  const filtered = useMemo(() => statement?.lines.filter((line) => matches(line, search.trim().toLowerCase()) &&
+    (!attentionOnly || line.duplicate || line.transfer || Object.hasOwn(invalidAmounts, line.id))) ?? [], [statement, search, attentionOnly, invalidAmounts]);
+  const invalidCount = Object.keys(invalidAmounts).length;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const request = view.request;
 
   useEffect(() => {
@@ -174,6 +182,7 @@ export function Review({ view }: { view: View }) {
   }
   const onAction = async (action: string) => {
     if (busy) return;
+    if (invalidCount && (action === 'save' || action === 'approve')) return;
     setBusy(true); setError(''); setSuccess('');
     try {
       const editable = statement && canEdit ? { ...statement, opening: opening ? parseMoney(opening, currency) : undefined,
@@ -238,8 +247,14 @@ export function Review({ view }: { view: View }) {
         <section className="panel source-panel"><div className="panel-heading"><div><h2>Source statement</h2><p>Original text preview</p></div><FileSpreadsheet size={19} /></div>
           <pre tabIndex={0}>{statement.source}</pre></section>
         <section className="panel transaction-panel"><div className="panel-heading"><div><h2>Extracted transactions</h2><p>{included} of {statement.lines.length} included</p></div></div>
+          <div className="section-body form-grid">
+            <label>Search extracted transactions<input value={search} maxLength={120} onChange={(event) => { setSearch(event.target.value); setPage(0); }} /></label>
+            <label className="inline-label"><input type="checkbox" checked={attentionOnly} onChange={(event) => { setAttentionOnly(event.target.checked); setPage(0); }} /> Show duplicates, transfers, and invalid amounts</label>
+          </div>
+          {invalidCount > 0 && <Notice message="Correct the invalid amounts before saving or approving this review." />}
+          {!filtered.length && <p className="section-body" role="status">No transactions match these filters.</p>}
           <div className="table-wrap"><table className="review-table"><thead><tr><th>Include</th><th>Date</th><th>Description</th><th>Category</th><th>Amount</th></tr></thead><tbody>
-            {statement.lines.slice(page * pageSize, (page + 1) * pageSize).map((line) => <tr key={line.id} className={line.excluded ? 'excluded' : ''}>
+            {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((line) => <tr key={line.id} className={line.excluded ? 'excluded' : ''}>
               <td><input type="checkbox" aria-label={`Include row ${line.sourceRow}`} checked={!line.excluded} disabled={!canEdit || line.duplicate === 'exact'} onChange={(event) => edit(line, { excluded: !event.target.checked })} /></td>
               <td>{canEdit ? <input type="date" aria-label={`Date row ${line.sourceRow}`} value={line.date} onChange={(event) => { if (event.target.value) edit(line, { date: event.target.value }); }} /> : line.date}</td>
               <td>{canEdit ? <input aria-label={`Description row ${line.sourceRow}`} value={line.description} maxLength={1000} onChange={(event) => edit(line, { description: event.target.value })} /> : <strong>{line.description}</strong>}
@@ -251,12 +266,22 @@ export function Review({ view }: { view: View }) {
                 {line.transfer && <label className="inline-label"><input type="checkbox" checked={line.transfer.confirmed} disabled={!canEdit || line.excluded} onChange={(event) => confirmTransfer(line, event.target.checked)} /> Transfer with {line.transfer.account}</label>}</td>
               <td>{canEdit ? <select aria-label={`Category row ${line.sourceRow}`} value={line.category} onChange={(event) => edit(line, { category: event.target.value })}><option value="">Uncategorized</option>
                 {[...new Set([...categories, ...(selectedConnection?.categories.map((category) => category.name) ?? []), ...(line.category ? [line.category] : [])])].map((category) => <option key={category}>{category}</option>)}</select> : line.category || 'Uncategorized'}</td>
-              <td className={line.amount > 0 ? 'amount-positive' : ''}>{canEdit ? <input aria-label={`Amount row ${line.sourceRow}`} key={line.id + ':' + line.amount} defaultValue={moneyNumber(line.amount, line.currency)} inputMode="decimal"
-                onBlur={(event) => { try { const value = parseMoney(event.target.value, line.currency); if (value !== line.amount) edit(line, { amount: value }); setError(''); }
-                  catch (error) { event.target.value = moneyNumber(line.amount, line.currency); setError(errorText(error)); } }} /> : formatMoney(line.amount, line.currency)}</td>
+              <td className={line.amount > 0 ? 'amount-positive' : ''}>{canEdit ? <input aria-label={`Amount row ${line.sourceRow}`} key={line.id + ':' + line.amount}
+                aria-invalid={Object.hasOwn(invalidAmounts, line.id)} defaultValue={invalidAmounts[line.id] ?? moneyNumber(line.amount, line.currency)} inputMode="decimal"
+                onBlur={(event) => {
+                  const raw = event.target.value;
+                  try {
+                    const amount = parseMoney(raw, line.currency);
+                    if (amount !== line.amount) edit(line, { amount });
+                    setInvalidAmounts((previous) => {
+                      if (!Object.hasOwn(previous, line.id)) return previous;
+                      const next = { ...previous }; delete next[line.id]; return next;
+                    });
+                  } catch { setInvalidAmounts((previous) => ({ ...previous, [line.id]: raw })); }
+                }} /> : formatMoney(line.amount, line.currency)}</td>
             </tr>)}</tbody></table></div>
-          <div className="pagination"><button className="btn secondary compact" onClick={() => setPage(page - 1)} disabled={!page}>Previous</button>
-            <span>Page {page + 1} of {Math.ceil(statement.lines.length / pageSize)}</span><button className="btn secondary compact" onClick={() => setPage(page + 1)} disabled={(page + 1) * pageSize >= statement.lines.length}>Next</button></div>
+          {filtered.length > 0 && <div className="pagination"><button className="btn secondary compact" onClick={() => setPage(currentPage - 1)} disabled={!currentPage}>Previous</button>
+            <span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span><button className="btn secondary compact" onClick={() => setPage(currentPage + 1)} disabled={(currentPage + 1) * pageSize >= filtered.length}>Next</button></div>}
         </section>
       </div>
       <section className="panel history-panel"><div className="panel-heading"><div><h2>Balance and approval</h2><p>Confirm the totals before sending this statement to Actual Budget.</p></div></div>
@@ -272,8 +297,8 @@ export function Review({ view }: { view: View }) {
           {balance && balance.status !== 'matched' && <label className="inline-label"><input type="checkbox" checked={statement.balanceConfirmed} disabled={!canEdit} onChange={(event) => setStatement({ ...statement, balanceConfirmed: event.target.checked })} /> I’ve reviewed this balance discrepancy</label>}
           {state === 'REVIEW_REQUIRED' && <div className="action-row">
             {localMode && canEdit && <button className="btn danger" onClick={() => { if (window.confirm('Delete this private draft from this browser?')) void onAction('delete'); }} disabled={busy}><Trash2 size={16} /> Delete draft</button>}
-            {canEdit && <button className="btn secondary" onClick={() => void onAction('save')} disabled={busy}>Save review</button>}
-            {mayApprove && <button className="btn primary" onClick={() => void onAction('approve')} disabled={busy || !included || !!statement.issues.length}><Check size={17} /> Approve statement</button>}
+            {canEdit && <button className="btn secondary" onClick={() => void onAction('save')} disabled={busy || !!invalidCount}>Save review</button>}
+            {mayApprove && <button className="btn primary" onClick={() => void onAction('approve')} disabled={busy || !!invalidCount || !included || !!statement.issues.length}><Check size={17} /> Approve statement</button>}
           </div>}
           {state === 'APPROVED' && mayApprove && (localMode ? <>
             <p className="muted">Download the approved package and run the local Actual connector. Add the commit receipt here to record the import.</p>
@@ -296,23 +321,38 @@ export function Review({ view }: { view: View }) {
 }
 
 export function Transactions({ view }: { view: View }) {
-  const [shared, setShared] = useState<Line[]>([]), [search, setSearch] = useState(''), [page, setPage] = useState(0), [error, setError] = useState('');
+  const [search, setSearch] = useState(''), [page, setPage] = useState(0);
+  const [source, setSource] = useState<'private' | 'shared'>('private');
+  const [result, setResult] = useState<{ query: string; lines: Line[]; error?: string }>();
+  const shared = source === 'shared' && !view.offline;
+  const filter = search.trim().toLowerCase();
+  const query = new URLSearchParams({ offset: String(page * 100), search: filter }).toString();
   useEffect(() => {
-    if (view.offline) return;
+    if (!shared) return;
     let active = true;
-    void view.request<Array<{ line: Line }>>('/transactions?offset=' + (page * 100)).then((items) => { if (active) setShared(items.map(({ line }) => line)); })
-      .catch((error) => { if (active) setError(errorText(error)); });
-    return () => { active = false; };
-  }, [view.request, view.offline, page, view.jobs]);
-  const local = importHistory(view.drafts).filter((line) => !line.excluded).slice(page * 100, (page + 1) * 100);
-  const lines = [...local, ...shared].filter((line) => [line.description, line.category, line.sourceAccount].some((value) => value.toLowerCase().includes(search.toLowerCase())))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    const timer = setTimeout(() => {
+      void view.request<Array<{ line: Line }>>('/transactions?' + query)
+        .then((items) => { if (active) setResult({ query, lines: items.map(({ line }) => line) }); })
+        .catch((error) => { if (active) setResult({ query, lines: [], error: errorText(error) }); });
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [view.request, shared, query]);
+  const remote = shared && result?.query === query ? result : undefined;
+  const loading = shared && !remote;
+  const local = useMemo(() => importHistory(view.drafts).filter((line) => !line.excluded && matches(line, filter))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)), [view.drafts, filter]);
+  const lines = source === 'private' ? local.slice(page * 100, (page + 1) * 100) : remote?.lines ?? [];
   return <><PageHeading title="Transactions">Browse transactions recorded in verified import receipts.</PageHeading>
-    {error && <Notice message={error} />}<section className="panel"><div className="panel-heading"><div><h2>Imported transactions</h2><p>Filter transactions on the current page</p></div>
-      <label className="search-label"><span className="sr-only">Filter transactions</span><input placeholder="Filter transactions…" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+    {remote?.error && <Notice message={remote.error} />}<section className="panel"><div className="panel-heading"><div><h2>Imported transactions</h2><p>Search by description, category, or account</p></div>
+      <label className="search-label"><span className="sr-only">Filter transactions</span><input placeholder="Filter transactions…" value={search} maxLength={120} onChange={(event) => { setSearch(event.target.value); setPage(0); }} /></label></div>
+      <div className="section-body"><label>Transaction source <select value={source} onChange={(event) => {
+        setSource(event.target.value === 'shared' ? 'shared' : 'private'); setSearch(''); setPage(0); setResult(undefined);
+      }}><option value="private">Private imports on this device</option><option value="shared">Shared workspace imports</option></select></label></div>
+      {source === 'shared' && view.offline && <Notice kind="info" message="Reconnect to view shared transactions." />}
+      {loading && <p className="section-body" role="status">Loading shared transactions…</p>}
       {lines.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th>Amount</th></tr></thead>
         <tbody>{lines.map((line, index) => <tr key={line.id + index}><td>{line.date}</td><td><strong>{line.description}</strong></td><td>{line.sourceAccount}</td><td>{line.category || 'Uncategorized'}</td><td className={line.amount > 0 ? 'amount-positive' : ''}>{formatMoney(line.amount, line.currency)}</td></tr>)}</tbody></table></div>
-        : <Empty icon={<ArrowDownUp size={26} />} title={search ? 'No matching transactions' : 'No imported transactions here'} action={!search && !page && <Link to="/app/imports" className="btn secondary">View statement imports</Link>}>Verified imports will be listed here.</Empty>}
-      <div className="pagination"><button className="btn secondary compact" disabled={!page} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page + 1}</span><button className="btn secondary compact" disabled={shared.length < 100 && local.length < 100} onClick={() => setPage(page + 1)}>Next</button></div>
+        : !loading && !remote?.error && (source === 'private' || shared) && <Empty icon={<ArrowDownUp size={26} />} title={search ? 'No matching transactions' : 'No imported transactions here'} action={!search && !page && <Link to="/app/imports" className="btn secondary">View statement imports</Link>}>Verified imports will be listed here.</Empty>}
+      <div className="pagination"><button className="btn secondary compact" disabled={!page} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page + 1}</span><button className="btn secondary compact" disabled={source === 'private' ? local.length <= (page + 1) * 100 : (remote?.lines.length ?? 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div>
     </section></>;
 }

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { approvedLines, flagLines, formatMoney, optionsSchema, parseMoney, parseStatement, reconcile, transition } from '../packages/core/src/ledger';
 import { extractText } from '../packages/core/src/pdf';
 
@@ -45,6 +45,20 @@ describe('statement parsing and reconciliation', () => {
     const result = await parseStatement('budget.csv', bytes, { ...options, dateOrder: 'dmy', decimal: 'comma', currency: 'EUR' });
     expect(result.lines[0]).toMatchObject({ date: '2026-12-31', amount: -123456, description: 'Café' });
     expect(parseMoney('₹1,23,456.78', 'INR')).toBe(12345678);
+  });
+  it('preserves quoted multiline Windows-1252 text and treats signed debits as outflows', async () => {
+    const data = 'Date;Description;Debit;Credit\n2026-05-01;"Café\nTerminal";(1.234,56);\n2026-05-02;Bus;+2,50;\n2026-05-03;Refund;;3,00';
+    const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
+    const result = await parseStatement('statement.csv', bytes, { ...options, encoding: 'windows-1252', decimal: 'comma', currency: 'EUR' });
+    expect(result.lines.map(({ description, amount }) => [description, amount])).toEqual([['Café\nTerminal', -123456], ['Bus', -250], ['Refund', 300]]);
+    expect(result.issues).toEqual([]);
+  });
+  it('rejects a mismatched currency symbol without ignoring the source row', async () => {
+    const bytes = new TextEncoder().encode('Date,Description,Amount\n2026-05-01,Valid,-10.50\n2026-05-02,Wrong currency,₹20.12');
+    const result = await parseStatement('statement.csv', bytes, options);
+    expect(result.lines).toHaveLength(1);
+    expect(result.issues[0]).toContain('does not match USD');
+    expect(() => approvedLines(result)).toThrow();
   });
   it('keeps reordered overlapping purchases as an explicit review decision', async () => {
     const statement = (lines: string) => parseStatement('checking.csv', new TextEncoder().encode('Date,Description,Amount\n' + lines), options);
@@ -95,10 +109,34 @@ describe('statement parsing and reconciliation', () => {
   });
   it('parses 10,000 generated transactions while preserving their identities', async () => {
     const start = performance.now();
+    const memoryStart = process.memoryUsage().rss;
     const bytes = new TextEncoder().encode('Date,Description,Amount\n' + Array.from({ length: 10_000 }, (_, index) => `2026-02-01,Purchase ${index},-1.29`).join('\n'));
     const statement = await parseStatement('large.csv', bytes, options);
     expect(statement.lines).toHaveLength(10_000);
     expect(new Set(statement.lines.map(({ id }) => id)).size).toBe(10_000);
-    console.info(`10,000 synthetic CSV rows parsed in ${Math.round(performance.now() - start)} ms.`);
+    console.info(`10,000 synthetic CSV rows parsed in ${Math.round(performance.now() - start)} ms. Process RSS change: ${Math.round((process.memoryUsage().rss - memoryStart) / 1024 ** 2)} MiB.`);
   });
+});
+
+it('reads legacy credentials and keeps versioned credentials independent of the session key', async () => {
+  const secret = { password: 'synthetic password' };
+  const reload = async (session: string, key: string) => {
+    vi.stubEnv('SESSION_KEY', session);
+    vi.stubEnv('CONNECTION_KEY', key);
+    vi.resetModules();
+    return import('../apps/server/src/config');
+  };
+  try {
+    const legacy = (await reload('demo-session-legacy', '')).seal(secret);
+    const key = Buffer.alloc(32, 7).toString('base64url');
+    const configured = await reload('demo-session-legacy', key);
+    expect(configured.unseal(legacy)).toEqual(secret);
+    const versioned = configured.seal(secret);
+    expect(versioned).toMatch(/^v2\./);
+    expect((await reload('demo-session-rotated', key)).unseal(versioned)).toEqual(secret);
+    expect(() => configured.unseal(versioned.replace(/\.[^.]+$/, '.AAAA'))).toThrow();
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });

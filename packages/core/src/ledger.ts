@@ -5,7 +5,18 @@ export const maxFileBytes = 12 * 1024 * 1024;
 export const maxRows = 50_000;
 const currencies = new Set(Intl.supportedValuesOf('currency'));
 export const currencyCode = z.string().trim().toUpperCase().refine((value) => currencies.has(value), 'Use an ISO currency code');
-export const currencyDigits = (currency: string) => new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+const moneyFormats = new Map<string, { digits: number; symbol?: string }>();
+function moneyFormat(currency: string) {
+  let format = moneyFormats.get(currency);
+  if (!format) {
+    const formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' });
+    format = { digits: formatter.resolvedOptions().maximumFractionDigits ?? 2,
+      symbol: formatter.formatToParts(0).find((part) => part.type === 'currency')?.value };
+    moneyFormats.set(currency, format);
+  }
+  return format;
+}
+export const currencyDigits = (currency: string) => moneyFormat(currency).digits;
 export const minorUnits = z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
 export const dateISO = z.iso.date();
 export const lineSchema = z.object({
@@ -60,10 +71,14 @@ export class StatementError extends Error {
 }
 
 export function parseMoney(value: string, currency: string, decimal: ParseOptions['decimal'] = 'point'): number {
-  const digits = currencyDigits(currency);
-  let input = value.trim().replace(/^(?:[₹$€£¥]\s*)/, '');
-  if (/^\(.+\)$/.test(input)) input = '-' + input.slice(1, -1).replace(/^[₹$€£¥]\s*/, '');
-  input = input.replace(/^([+-])[₹$€£¥]\s*/, '$1');
+  const { digits, symbol: expected } = moneyFormat(currency);
+  const stripSymbol = (_match: string, sign: string, symbol: string) => {
+    if (symbol.replace('￥', '¥') !== expected?.replace('￥', '¥')) throw new Error(`Currency symbol "${symbol}" does not match ${currency}`);
+    return sign;
+  };
+  let input = value.trim().replace(/^()([₹$€£¥￥])\s*/, stripSymbol);
+  if (/^\(.+\)$/.test(input)) input = '-' + input.slice(1, -1).trim();
+  input = input.replace(/^([+-])([₹$€£¥￥])\s*/, stripSymbol);
   const parts = (decimal === 'comma'
     ? /^([+-]?)(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d+))?$/
     : /^([+-]?)(\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.(\d+))?$/).exec(input);
@@ -124,7 +139,7 @@ async function sha256(bytes: Uint8Array<ArrayBuffer>) {
 const digest = (value: string) => sha256(new TextEncoder().encode(value));
 const signature = (line: Pick<Line, 'sourceAccount' | 'date' | 'description' | 'amount' | 'currency'>) =>
   JSON.stringify([line.sourceAccount.toLowerCase(), line.date, line.description.toLowerCase().replace(/\s+/g, ' '), line.amount, line.currency]);
-type Raw = { date: string; description: string; amount: string; account?: string; currency?: string; id?: string; row: number };
+type Raw = { date: string; description: string; amount: string | number; account?: string; currency?: string; id?: string; row: number };
 
 function csv(text: string, options: ParseOptions) {
   const parsed = Papa.parse<string[]>(text, { skipEmptyLines: 'greedy' });
@@ -145,15 +160,15 @@ function csv(text: string, options: ParseOptions) {
     const row = index + 2;
     try {
       if (record.length !== headers.length) throw new Error('column count does not match the header');
-      let amount = read(record, mapping.amount);
+      let amount: Raw['amount'] = read(record, mapping.amount);
       if (!mapping.amount) {
-        const debit = read(record, mapping.debit).replace(/^-/, '');
+        const debit = read(record, mapping.debit);
         const credit = read(record, mapping.credit);
-        const currency = read(record, mapping.currency) || options.currency;
-        const outgoing = debit ? parseMoney(debit, currency, options.decimal) : 0;
+        const currency = currencyCode.parse(read(record, mapping.currency) || options.currency);
+        const outgoing = debit ? Math.abs(parseMoney(debit, currency, options.decimal)) : 0;
         const incoming = credit ? parseMoney(credit, currency, options.decimal) : 0;
-        if (outgoing < 0 || incoming < 0 || (outgoing && incoming) || (!debit && !credit)) throw new Error('expected one nonnegative debit or credit');
-        amount = outgoing ? '-' + debit : credit || '0';
+        if (incoming < 0 || (outgoing && incoming) || (!debit && !credit)) throw new Error('expected one debit or credit');
+        amount = incoming - outgoing;
       }
       rows.push({ row, amount, date: read(record, mapping.date), description: read(record, mapping.description),
         account: read(record, mapping.account), currency: read(record, mapping.currency), id: read(record, mapping.id) });
@@ -249,7 +264,8 @@ export async function parseStatement(filename: string, bytes: Uint8Array<ArrayBu
   for (const raw of result.rows) {
     try {
       const currency = currencyCode.parse(raw.currency || options.currency);
-      const amount = parseMoney(raw.amount, currency, ext === 'ofx' || ext === 'qfx' ? 'point' : options.decimal);
+      const amount = typeof raw.amount === 'number' ? raw.amount
+        : parseMoney(raw.amount, currency, ext === 'ofx' || ext === 'qfx' ? 'point' : options.decimal);
       const description = raw.description.trim();
       if (!description) throw new Error('description is missing');
       const data = { date: parseDate(raw.date, options.dateOrder), description, amount, currency, sourceAccount: raw.account || options.account };

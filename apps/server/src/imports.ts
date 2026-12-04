@@ -170,10 +170,15 @@ export async function importRoutes(app: FastifyInstance) {
     });
   });
   app.get('/organizations/:org/transactions', (request) => inWorkspace(request, 'read', (tx, org) => {
-    const { offset } = z.object({ offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0) }).parse(request.query);
+    const { offset, search } = z.object({
+      offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
+      search: z.string().trim().max(120).default(''),
+    }).parse(request.query);
     return rows(tx, sql`SELECT line FROM imports CROSS JOIN LATERAL jsonb_array_elements(statement->'lines') line
       WHERE org_id=${org} AND state='IMPORTED' AND line->>'excluded'='false'
-      ORDER BY line->>'date' DESC, line->>'id' LIMIT 100 OFFSET ${offset}`);
+      AND (${search}='' OR EXISTS (SELECT 1 FROM unnest(ARRAY[line->>'description',line->>'category',line->>'sourceAccount']) AS field
+        WHERE strpos(lower(field),lower(${search}))>0))
+      ORDER BY line->>'date' DESC, line->>'id', imports.id LIMIT 100 OFFSET ${offset}`);
   }));
   app.get('/organizations/:org/connections', (request) => inWorkspace(request, 'read', (tx, org) =>
     rows(tx, sql`SELECT id,label,budget_id,currency,accounts,categories FROM connections WHERE org_id=${org} ORDER BY label`)));

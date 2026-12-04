@@ -194,13 +194,27 @@ export async function importActual(options: ActualOptions & { budgetId: string }
     }
     let verified = 0;
     if (commit) {
+      const verifiedAccounts = new Map<string, Awaited<ReturnType<typeof read>>>();
+      const readVerified = async (account: string) => {
+        const cached = verifiedAccounts.get(account);
+        if (cached) return cached;
+        const items = await read(account);
+        verifiedAccounts.set(account, items);
+        return items;
+      };
+      const counterparts = new Map<string, Map<string, Awaited<ReturnType<typeof read>>[number]>>();
       for (const [account, items] of groups) {
-        const byImport = new Map((await read(account)).map((row) => [row.imported_id, row]));
+        const byImport = new Map((await readVerified(account)).map((row) => [row.imported_id, row]));
         for (const item of items) {
           const current = byImport.get(item.imported_id);
           if (!current || current.date !== item.date || current.amount !== item.amount) throw new Error('Actual did not confirm every imported transaction.');
           if (item.counterpart) {
-            const matching = (await read(item.counterpart)).find((row) => row.id === current.transfer_id);
+            let byId = counterparts.get(item.counterpart);
+            if (!byId) {
+              byId = new Map((await readVerified(item.counterpart)).map((row) => [row.id, row]));
+              counterparts.set(item.counterpart, byId);
+            }
+            const matching = current.transfer_id && byId.get(current.transfer_id);
             if (!matching || matching.transfer_id !== current.id || matching.amount !== -current.amount || matching.date !== current.date) {
               throw new Error('Actual did not confirm both sides of a transfer.');
             }

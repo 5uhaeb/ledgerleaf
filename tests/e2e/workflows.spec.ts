@@ -82,8 +82,19 @@ test('desktop landing, registration, private parsing and review, offline reload,
   expect(JSON.parse((await connector('commit', '-', receiptPath)).stdout)).toMatchObject({ mode: 'commit', verified: 3 });
   await page.getByLabel('Add commit receipt').setInputFiles(receiptPath);
   await expect(page.getByText('Actual verified 3 entries', { exact: false })).toBeVisible();
+  const historyQueries: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/transactions')) historyQueries.push(url.searchParams.get('search') ?? '');
+  });
   await link(page, 'Transactions').click();
   await expect(page.getByText('Offline coffee edit', { exact: true })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Filter transactions' }).fill('Offline coffee edit');
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
+  expect(historyQueries).toEqual([]);
+  await page.getByLabel('Transaction source').selectOption('shared');
+  await expect(page.getByText('No imported transactions here')).toBeVisible();
+  expect(historyQueries).toEqual(['']);
   expect(transmissions).toEqual([]);
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page).toHaveURL('/login');
@@ -115,7 +126,11 @@ test('managed import connects to real Actual, commits, and flags the repeated up
   await expect(page.locator('.connection-row').first()).toContainText('Checking');
   await expect(page.locator('.connection-row').first()).toContainText('Savings');
   const unique = crypto.randomUUID();
-  const statement = Buffer.from(`Date,Description,Amount,Account,Currency,ID\n2026-10-19,Test sale ${unique},19.80,Checking,USD,${unique}-a\n2026-10-19,Test sale ${unique},19.80,Checking,USD,${unique}-b`);
+  const statement = Buffer.from([`Date,Description,Amount,Account,Currency,ID`,
+    `2026-10-19,Test sale ${unique},19.80,Checking,USD,${unique}-a`,
+    `2026-10-19,Test sale ${unique},19.80,Checking,USD,${unique}-b`,
+    ...Array.from({ length: 101 }, (_, i) => `2026-10-20,Recent item ${unique}-${i},0.01,Checking,USD,${unique}-${i}`),
+  ].join('\n'));
   async function upload() {
     await link(page, 'Statement imports').click();
     await page.getByRole('radio', { name: /Shared workspace/ }).check();
@@ -127,14 +142,19 @@ test('managed import connects to real Actual, commits, and flags the repeated up
   await page.getByRole('button', { name: 'Approve statement' }).click();
   await page.getByLabel('Actual Budget connection').selectOption({ label: 'Actual Budget' });
   await page.getByRole('button', { name: 'Dry run and import to Actual' }).click();
-  await expect(page.getByText('Actual verified 2 entries', { exact: false })).toBeVisible({ timeout: 55_000 });
+  await expect(page.getByText('Actual verified 103 entries', { exact: false })).toBeVisible({ timeout: 55_000 });
   await link(page, 'Transactions').click();
+  await page.getByLabel('Transaction source').selectOption('shared');
+  await expect(page.getByRole('button', { name: 'Next' })).toBeEnabled();
+  await expect(page.getByText('Test sale ' + unique)).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Filter transactions' }).fill('Test sale ' + unique);
   await expect(page.getByText('Test sale ' + unique)).toHaveCount(2);
   await page.getByRole('button', { name: 'Leaf Assistant', exact: true }).click();
   await page.getByRole('button', { name: 'Summarize shared imports' }).click();
-  await expect(page.getByText('USD net movement $39.60 across 2 entries.')).toBeVisible();
+  await expect(page.getByText(/USD net movement \$40\.61 across 103 entries\. Inflows \$40\.61\. Outflows \$0\.00\./)).toBeVisible();
   await page.getByRole('button', { name: 'Close Leaf Assistant' }).click();
   await upload();
+  await page.getByRole('textbox', { name: 'Search extracted transactions' }).fill('Test sale ' + unique);
   await expect(page.getByText('Already imported')).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Approve statement' })).toBeDisabled();
   await page.screenshot({ path: info.outputPath('duplicates.png'), fullPage: true });
@@ -159,7 +179,20 @@ test('a shared CSV can be mapped in place and stale reviewer edits are rejected'
   await page.getByLabel('Credit column', { exact: true }).selectOption('Incoming');
   await page.getByRole('button', { name: 'Process with this mapping' }).click();
   await expect(page.getByRole('heading', { name: 'Extracted transactions' })).toBeVisible();
+  const amount = page.getByRole('textbox', { name: 'Amount row 2' });
+  await amount.fill('4.255');
+  await amount.press('Tab');
+  await expect(amount).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByRole('button', { name: 'Approve statement' })).toBeDisabled();
+  await amount.fill('-4.25');
+  await amount.press('Tab');
+  await expect(amount).toHaveAttribute('aria-invalid', 'false');
+  await expect(page.getByRole('button', { name: 'Approve statement' })).toBeEnabled();
   const route = endpoint + '/imports/' + page.url().split('/').at(-1);
+  const separate = await page.request.post('/api/v1/organizations', { headers, data: { name: 'Separate review workspace' } });
+  expect(separate.status()).toBe(201);
+  const { id: separateId } = await separate.json();
+  expect((await page.request.get(route.replace(me.workspaces[0].id, separateId))).status()).toBe(404);
   const job = await (await page.request.get(route)).json();
   expect(job.statement.lines).toHaveLength(3);
   const update = (description: string) => page.request.patch(route, { headers, data: {

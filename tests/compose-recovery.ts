@@ -85,6 +85,12 @@ const { id: connection } = await request(workspace + '/connections', {
 try {
   await docker('stop', 'worker');
   const id = await submit(), exhausted = await submit();
+  const visibleUnder = (tenant: string) => sql(`BEGIN; SET LOCAL ROLE ledgerleaf_runtime; SET LOCAL ledger.org='${uuid(tenant)}';
+    SELECT count(*) FROM imports WHERE id='${id}'; ROLLBACK;`);
+  assert.equal(await sql("SELECT NOT (rolbypassrls OR rolsuper) AND NOT has_table_privilege(rolname,'audit_events','UPDATE') FROM pg_roles WHERE rolname='ledgerleaf_runtime'"), 't');
+  assert.equal(await visibleUnder(org), '1');
+  assert.equal(await visibleUnder(crypto.randomUUID()), '0');
+  console.info('Restricted runtime role and tenant-scoped import visibility passed.');
   const release = await hold(`SELECT id FROM imports WHERE org_id='${org}' AND id='${id}' FOR UPDATE`);
   try {
     await docker('start', 'worker');

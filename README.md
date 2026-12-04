@@ -61,6 +61,8 @@ Use the synthetic files in [tests/fixtures](tests/fixtures). The CSV, OFX, QFX, 
 
 If a CSV has unfamiliar headings, the review screen lets you map them against the retained file without a second upload. **Import options** supports UTF-16, Windows-1252, and decimal commas. **Enter transactions as CSV** is available for manual transcription when a PDF has no usable text layer.
 
+In review, search by description, category, or source account, or filter for duplicates, transfers, and invalid amounts. In Transactions, select private or shared history. Both search all matching records before pagination. Private searches stay in the browser, and switching history sources clears the search field.
+
 1. Switch to Studio North or Fern & Co., or upgrade a workspace using **Simulated checkout**.
 2. Add the development Actual connection and choose **Shared workspace** when uploading.
 3. Review the detected rows, balances, and account mapping. An owner, admin, or reviewer can approve the statement.
@@ -131,5 +133,9 @@ The CDK foundation synthesizes encrypted private storage, a private PostgreSQL i
 Other remaining product work includes external email delivery, verified company domains, organization SSO enforcement, local MFA, custom category rules, configurable reviewer assignments, retention and account export/deletion, and platform administration. Premium workspace owners and admins can download the latest 10,000 audit events. Hosted Razorpay checkout and customer-managed subscriptions are production work.
 
 The automated suite covers real OFX/QFX imports into an encrypted Actual budget. The Compose drill covers an expired worker lease, database and Actual outages, concurrent imports to one budget, and worker termination after Actual has written but before LedgerLeaf records a receipt. Scanned documents still require a real OCR provider or manual transcription, and bank-specific PDF layouts need broader validation.
+
+For separate credential encryption on local installs, set `CONNECTION_KEY` for native mode or `LEDGER_CONNECTION_KEY` for Compose. Use 32 independent random bytes as unpadded base64url and store the key outside Git. New connections then use that key. Existing connections continue to use the original session-derived key, so retain the original session key until those credentials are migrated or replaced. Keep the credential key stable for the lifetime of the credentials stored with it.
+
+See [Release readiness](RELEASE.md) for the implementation inventory, coverage limits, and deployment prerequisites.
 # ledgerleaf
 
