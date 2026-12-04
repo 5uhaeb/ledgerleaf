@@ -8,6 +8,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    env:
+      AUTH_RATE_LIMIT_MAX: 60
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -24,8 +26,6 @@ jobs:
       - run: pnpm audit --prod --audit-level high
       - run: docker compose config --quiet
       - run: docker compose up --build --wait
-        env:
-          AUTH_RATE_LIMIT_MAX: 60
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
         env:
