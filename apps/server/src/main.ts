@@ -5,7 +5,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import staticFiles from '@fastify/static';
 import { sql } from 'drizzle-orm';
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify from 'fastify';
 import { z } from 'zod';
 import { authInput, emailSchema, HttpError, identity, issueSession, login, myWorkspaces, rateKey, register, seedDemo, sendAccountLink, useAccountLink, verifyOrigin } from './accounts';
 import { cookieName, local, port, validateConfig } from './config';
@@ -39,11 +39,7 @@ app.get('/healthz', () => ({ ok: true }));
 app.get('/readyz', async () => { await db.execute(sql`SELECT 1 FROM users LIMIT 1`); return { ok: true }; });
 await app.register(async (api) => {
   await api.register(rateLimit, { max: 180, timeWindow: '1 minute', keyGenerator: rateKey });
-  const authRate = { config: { rateLimit: { max: 12, timeWindow: '1 minute', keyGenerator: (request: FastifyRequest) => {
-    const email = typeof (request.body as { email?: unknown } | undefined)?.email === 'string'
-      ? (request.body as { email: string }).email.trim().toLowerCase() : '';
-    return email ? `${request.ip}:${email}` : request.ip;
-  } } } };
+  const authRate = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } };
   api.post('/auth/register', authRate, async (request, reply) => {
     verifyOrigin(request);
     const input = authInput.extend({ name: z.string().trim().min(2).max(80) }).parse(request.body);
