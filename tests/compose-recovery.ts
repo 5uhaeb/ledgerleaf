@@ -6,9 +6,12 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const project = process.env.LEDGER_TEST_DOCKER_PROJECT;
 const origin = process.env.LEDGER_TEST_URL ?? '';
-if (!project || !origin || !/^http:\/\/localhost:\d+$/.test(origin)) throw new Error('Set the Compose project and its localhost app URL.');
+if (!project || !/^ledgerleaf-verify(?:-[a-z0-9-]+)?$/.test(project) || !/^http:\/\/localhost:\d+$/.test(origin)) {
+  throw new Error('Use a dedicated ledgerleaf-verify Compose project and its localhost app URL.');
+}
 const compose = ['compose', '-p', project];
 const docker = async (...args: string[]) => (await exec('docker', [...compose, ...args], { timeout: 45_000 })).stdout.trim();
+assert.equal(await docker('port', 'app', '4173'), `127.0.0.1:${new URL(origin).port}`, 'The test URL must point to the isolated Compose app.');
 const client = ['exec', '-T', 'database', 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'ledgerleaf_admin', '-d', 'postgres'];
 const sql = (query: string) => docker(...client, '-c', query);
 const uuid = (value: string) => {
@@ -155,6 +158,13 @@ try {
   assert.equal(recovered.receipt.verified, 1);
   assert.equal(recovered.receipt.skipped, 1);
   console.info('A worker killed after the Actual write recovered the receipt without importing the entry twice.');
+
+  await docker('restart', 'app');
+  await until('API readiness after restart', async () => await check() ? true : undefined);
+  const persisted = await request(route(afterWrite));
+  assert.equal(persisted.state, 'IMPORTED');
+  assert.deepEqual(persisted.receipt, recovered.receipt);
+  console.info('The authenticated session and verified receipt persisted after app restart.');
 } finally {
   await docker('start', 'database', 'actual');
   await docker('up', '-d', '--no-deps', '--scale', 'worker=1', 'worker');

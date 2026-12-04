@@ -6,7 +6,6 @@ x-app-environment: &app-environment
   LEDGER_MODE: local
   DATABASE_URL: postgresql://ledgerleaf_runtime:ledgerleaf-local-runtime@database:5432/postgres
   SESSION_KEY: ${LEDGER_LOCAL_SESSION_KEY:-ledgerleaf-loopback-docker-session-only-2026}
-  AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-12}
   PORT: 4173
   APP_ORIGIN: http://localhost:${LEDGER_WEB_PORT:-4173}
   LISTEN_HOST: 0.0.0.0

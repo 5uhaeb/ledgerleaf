@@ -7,7 +7,8 @@ LedgerLeaf turns bank statements into transactions you can review and import int
 With a running Docker Desktop or Docker Engine, start the complete stack from this directory.
 
 ```sh
-docker compose up --build
+docker compose up --build --wait
+docker compose ps
 ```
 
 - LedgerLeaf runs at [http://localhost:4173](http://localhost:4173).
@@ -17,18 +18,17 @@ docker compose up --build
 
 ### Native development on Windows
 
-If the native stack is already using the default ports, set `LEDGER_WEB_PORT=4183` and `LEDGER_ACTUAL_PORT=5016` in your environment before running Compose. Both stacks keep their own databases and budgets.
+If native development already uses the default ports, set `LEDGER_WEB_PORT=4183` and `LEDGER_ACTUAL_PORT=5007` in an ignored `.env` file alongside `compose.yml`, or export them before running Compose. With those values, open http://localhost:4183 for LedgerLeaf and http://localhost:5007 for Actual Budget. The connector's `ACTUAL_URL` and the browser tests' `LEDGER_TEST_URL` and `LEDGER_TEST_ACTUAL` must use these host ports. The containers still use `http://actual:5006` internally. Both stacks keep their own databases and budgets.
 
 Use Node.js 22 and pnpm 10.32.1. Set `LEDGER_PG_BIN` to a PostgreSQL installation’s bin directory, or install the pinned Windows PostgreSQL package in the ignored workspace cache. This starts real PostgreSQL and the same version of Actual Budget as Compose.
 
 ```powershell
 npm.cmd install --prefix .cache/postgres --no-package-lock '@embedded-postgres/windows-x64@18.3.0-beta.17'
 pnpm install
-pnpm build
 pnpm dev
 ```
 
-Native PostgreSQL listens on loopback port 55432. The launcher stores its generated secrets and service data in `.runtime/`. If you already have development services, configure their connection URLs before starting. See [.env.example](.env.example) for the variables. The native launcher reads process environment variables. To load a file in PowerShell, use Node’s `--env-file` option when invoking the launcher.
+Native PostgreSQL listens on loopback port 55432. The launcher builds the web app, runs the backend from source, and stores its generated secrets and service data in `.runtime/`. It reports occupied ports before launching. To use an existing Actual Budget server, set `LOCAL_ACTUAL_URL` explicitly. Set `APP_ORIGIN` to change the native app port. The launcher reads process environment variables. See [.env.example](.env.example).
 
 ## Development accounts
 
@@ -104,7 +104,21 @@ For native billing tests, set `LEDGER_TEST_BILLING_SECRET` to the server’s `SI
 
 For Compose browser tests, set `LEDGER_TEST_DOCKER_PROJECT=ledgerleaf` so the test runner can read its synthetic mailbox messages. Set `LEDGER_TEST_URL` and `LEDGER_TEST_ACTUAL` if you changed the published ports.
 
-Run `pnpm test:recovery` with `LEDGER_TEST_DOCKER_PROJECT` and `LEDGER_TEST_URL` set to a synthetic Compose stack. This deliberately terminates the worker, runs two workers against the same queue, and interrupts both PostgreSQL and Actual Budget. It restores the services and the default worker count afterward.
+Use a separate Compose project with fresh volumes for the recovery drill. In PowerShell:
+
+```powershell
+$env:LEDGER_WEB_PORT = '4273'
+$env:LEDGER_ACTUAL_PORT = '5096'
+$env:LEDGER_TEST_DOCKER_PROJECT = 'ledgerleaf-verify'
+$env:LEDGER_TEST_URL = 'http://localhost:4273'
+$env:LEDGER_TEST_ACTUAL = 'http://localhost:5096'
+docker compose -p ledgerleaf-verify up --build --wait
+pnpm test:e2e
+pnpm test:recovery
+docker compose -p ledgerleaf-verify stop
+```
+
+The drill terminates workers and interrupts PostgreSQL and Actual Budget. It restores the services and the default worker count afterward.
 
 ## Architecture and deployment status
 

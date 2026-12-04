@@ -62,8 +62,16 @@ test('local verification and password recovery use single-use mailbox links and 
   expect((await (await page.request.get('/api/v1/me')).json()).emailVerified).toBe(true);
   await page.goto('/login');
   await page.getByRole('link', { name: 'Forgot password?' }).click();
-  await page.getByLabel('Email address').fill(email);
-  await page.getByRole('button', { name: 'Send recovery link' }).click();
+  await expect(page.getByRole('heading', { name: 'Recover your account' })).toBeVisible();
+  const recoveryEmail = page.getByLabel('Email address');
+  await recoveryEmail.fill(email);
+  await expect(recoveryEmail).toHaveValue(email);
+  const [submitted] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/auth/forgot-password'
+      && response.request().method() === 'POST', { timeout: 10_000 }),
+    page.getByRole('button', { name: 'Send recovery link' }).click(),
+  ]);
+  expect(submitted.status()).toBe(202);
   await expect(page.getByText('If the account exists, a recovery link is available in the development mailbox.')).toBeVisible();
   const recovery = await capturedLink(email, 'reset');
   expect(recovery).toBeTruthy();
@@ -80,6 +88,19 @@ test('local verification and password recovery use single-use mailbox links and 
   await page.getByLabel('Password', { exact: true }).fill(newPassword);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+});
+
+test('unauthenticated recovery attempts are throttled across different email addresses', async ({ request }, info) => {
+  const headers = { origin: info.project.use.baseURL! };
+  let status = 202;
+  for (let attempt = 0; attempt < 13 && status === 202; attempt++) {
+    const response = await request.post('/api/v1/auth/forgot-password', {
+      headers, data: { email: `unknown.${crypto.randomUUID()}@example.test` },
+    });
+    status = response.status();
+    await response.dispose();
+  }
+  expect(status).toBe(429);
 });
 
 test('real API enforces CSRF, quotas, session revocation, and signed billing event order', async ({ request }, info) => {

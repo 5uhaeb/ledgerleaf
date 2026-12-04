@@ -127,31 +127,32 @@ export function verifyOrigin(request: FastifyRequest) {
   if (request.headers.origin !== origin) throw new HttpError(403, 'This request must originate from LedgerLeaf.');
 }
 
-const signedSessions = new WeakMap<FastifyRequest, Promise<{ sid: string; user: string } | undefined>>();
-function signedSession(request: FastifyRequest) {
-  const cached = signedSessions.get(request);
+const requestAccounts = new WeakMap<FastifyRequest, Promise<Identity | undefined>>();
+function activeAccount(request: FastifyRequest) {
+  const cached = requestAccounts.get(request);
   if (cached) return cached;
   const signed = request.cookies[cookieName];
   const verification = signed ? jwtVerify(signed, jwtKey(), { algorithms: ['HS256'], issuer: 'ledgerleaf', audience: 'ledgerleaf-web' })
     .then(({ payload }) => ({ sid: identifier(payload.sid), user: identifier(payload.sub) })).catch(() => undefined) : Promise.resolve(undefined);
-  signedSessions.set(request, verification);
-  return verification;
+  const account = verification.then(async (session) => {
+    if (!session) return undefined;
+    return one<Identity>(db, sql`
+      SELECT u.id,u.name,u.email,(u.email_verified_at IS NOT NULL) AS email_verified,s.id AS sid,s.csrf,s.provider,s.expires_at
+      FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.id=${session.sid} AND u.id=${session.user} AND s.expires_at>now() AND NOT u.suspended`);
+  });
+  requestAccounts.set(request, account);
+  return account;
 }
 
 export async function rateKey(request: FastifyRequest) {
-  const session = await signedSession(request);
-  return session ? 'user:' + session.user : 'ip:' + request.ip;
+  const account = await activeAccount(request);
+  return account ? 'user:' + account.id : 'ip:' + request.ip;
 }
 
 export async function identity(request: FastifyRequest, mutate = false) {
   if (!request.cookies[cookieName]) throw new HttpError(401, 'Sign in to continue.');
-  const session = await signedSession(request);
-  if (!session) throw new HttpError(401, 'Your session expired. Sign in again.');
-  const { sid, user } = session;
-  const account = await one<Identity>(db, sql`
-    SELECT u.id,u.name,u.email,(u.email_verified_at IS NOT NULL) AS email_verified,s.id AS sid,s.csrf,s.provider,s.expires_at
-    FROM sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.id=${sid} AND u.id=${user} AND s.expires_at>now() AND NOT u.suspended`);
+  const account = await activeAccount(request);
   if (!account) throw new HttpError(401, 'Your session expired or was revoked.');
   if (mutate) {
     verifyOrigin(request);

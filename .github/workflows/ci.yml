@@ -5,37 +5,104 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
-      AUTH_RATE_LIMIT_MAX: 60
+      COMPOSE_PROJECT_NAME: ledgerleaf-verify-ci
+      LEDGER_TEST_DOCKER_PROJECT: ledgerleaf-verify-ci
+      LEDGER_TEST_URL: http://localhost:4173
+      LEDGER_TEST_ACTUAL: http://localhost:5006
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
-      - run: pnpm cdk:synth
-      - run: pnpm audit --prod --audit-level high
-      - run: docker compose config --quiet
-      - run: docker compose up --build --wait
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
-        env:
-          LEDGER_TEST_DOCKER_PROJECT: ledgerleaf
-      - run: pnpm test:recovery
-        env:
-          LEDGER_TEST_DOCKER_PROJECT: ledgerleaf
-          LEDGER_TEST_URL: http://localhost:4173
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Unit tests
+        run: pnpm test
+      - name: Build
+        run: pnpm build
+      - name: Synthesize AWS infrastructure
+        run: pnpm cdk:synth
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level high
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+      - name: Start synthetic Compose stack
+        id: compose
+        run: docker compose up --build --wait --wait-timeout 120
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Browser tests
+        run: pnpm test:e2e
+      - name: Recovery drills
+        if: ${{ !cancelled() && steps.compose.outcome == 'success' }}
+        timeout-minutes: 8
+        run: pnpm test:recovery
+      - name: Collect failure diagnostics
+        if: failure()
+        run: |
+          mkdir -p ci-diagnostics
+          docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Status}}\t{{.Ports}}' > ci-diagnostics/services.txt || true
+          docker compose logs --no-color --tail 150 app worker bootstrap |
+            grep -E 'LedgerLeaf|Request failed|request:|path:|code:|migration' > ci-diagnostics/backend.txt || true
+          curl -sS --max-time 5 -o /dev/null -w 'Actual Budget readiness HTTP %{http_code}\n' \
+            "$LEDGER_TEST_ACTUAL/account/needs-bootstrap" >> ci-diagnostics/services.txt || true
+          # Keep only trace event metadata. Raw traces include cookies, form values and reset links.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from zipfile import ZipFile
+
+          for index, trace in enumerate(sorted(Path("test-results").rglob("trace.zip"))):
+              with ZipFile(trace) as archive, Path(f"ci-diagnostics/trace-{index}.jsonl").open("w") as out:
+                  for name in archive.namelist():
+                      if not name.endswith((".trace", ".network")):
+                          continue
+                      for line in archive.read(name).splitlines():
+                          event = json.loads(line)
+                          kind = event.get("type")
+                          if kind in ("before", "after"):
+                              record = {k: event[k] for k in ("type", "callId", "class", "method", "startTime", "endTime") if k in event}
+                          elif kind == "resource-snapshot":
+                              snapshot = event["snapshot"]
+                              path = urlsplit(snapshot["request"]["url"]).path
+                              if not path.startswith("/api/v1/auth/") and path != "/api/v1/me":
+                                  continue
+                              record = {"method": snapshot["request"]["method"], "path": path, "status": snapshot["response"]["status"]}
+                          else:
+                              continue
+                          print(json.dumps(record), file=out)
+          PY
+      - name: Upload synthetic diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v6
         with:
           name: browser-results
-          path: test-results
+          retention-days: 7
+          path: |
+            ci-diagnostics/
+            test-results/**/test-failed-*.png
+            test-results/.last-run.json
+          include-hidden-files: true
+      - name: Remove CI stack and volumes
+        if: always()
+        run: docker compose down --volumes --timeout 10
