@@ -1,0 +1,39 @@
+name: Verify LedgerLeaf
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm cdk:synth
+      - run: pnpm audit --prod --audit-level high
+      - run: docker compose config --quiet
+      - run: docker compose up --build --wait
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+        env:
+          LEDGER_TEST_DOCKER_PROJECT: ledgerleaf
+      - run: pnpm test:recovery
+        env:
+          LEDGER_TEST_DOCKER_PROJECT: ledgerleaf
+          LEDGER_TEST_URL: http://localhost:4173
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-results
+          path: test-results
