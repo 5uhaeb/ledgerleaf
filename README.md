@@ -17,6 +17,8 @@ docker compose up --build
 
 ### Native development on Windows
 
+If the native stack is already using the default ports, set `LEDGER_WEB_PORT=4183` and `LEDGER_ACTUAL_PORT=5016` in your environment before running Compose. Both stacks keep their own databases and budgets.
+
 Use Node.js 22 and pnpm 10.32.1. Set `LEDGER_PG_BIN` to a PostgreSQL installation’s bin directory, or install the pinned Windows PostgreSQL package in the ignored workspace cache. This starts real PostgreSQL and the same version of Actual Budget as Compose.
 
 ```powershell
@@ -45,11 +47,19 @@ Register a new account or sign in to any of these seeded accounts with `LedgerLe
 
 The synthetic **LedgerLeaf Demo** Actual budget has Checking, Savings, and Credit Card accounts. Its development server password is `LedgerLeaf-actual-demo`. Use it on the Actual Connections screen to discover and save the budget. The budget is a shared local sandbox for the seeded users. Use it only with synthetic data.
 
+### Development mailbox
+
+**Forgot password?** on the sign-in page and **Send verification link** in Settings write expiring, single-use links to the development mailbox. Workspace invitations also write a local message. Open the link while running the stack that created it. Sign in with the invited address before opening a workspace invitation. A password reset revokes existing server sessions.
+
+On native Windows the mailbox is `.runtime/mail` by default. For Docker, use `docker compose exec app ls /var/lib/ledgerleaf/statements/.mail` to list messages and `docker compose exec app cat /var/lib/ledgerleaf/statements/.mail/<filename>` to read one. The development mailbox contains credential-reset links and should stay on the machine running the stack.
+
 ## Import a statement
 
 Use the synthetic files in [tests/fixtures](tests/fixtures). The CSV, OFX, QFX, and text-PDF examples have USD amounts. Use Day / month / year with `alternative.csv` and map Booked, Details, Outgoing, and Incoming. Use `malformed.csv` to see source errors. To check a mismatch with `balance-mismatch.csv`, enter opening balance `100.00` and closing balance `83.00`.
 
 ### Shared workspace
+
+If a CSV has unfamiliar headings, the review screen lets you map them against the retained file without a second upload. **Import options** supports UTF-16, Windows-1252, and decimal commas. **Enter transactions as CSV** is available for manual transcription when a PDF has no usable text layer.
 
 1. Switch to Studio North or Fern & Co., or upgrade a workspace using **Simulated checkout**.
 2. Add the development Actual connection and choose **Shared workspace** when uploading.
@@ -92,16 +102,20 @@ Start the stack before running Playwright. To use an installed Chromium browser,
 
 For native billing tests, set `LEDGER_TEST_BILLING_SECRET` to the server’s `SIMULATED_WEBHOOK_KEY` if configured. The native launcher otherwise uses the `session` value in `.runtime/local-secrets.json`. The Compose test defaults match the development Compose configuration.
 
+For Compose browser tests, set `LEDGER_TEST_DOCKER_PROJECT=ledgerleaf` so the test runner can read its synthetic mailbox messages. Set `LEDGER_TEST_URL` and `LEDGER_TEST_ACTUAL` if you changed the published ports.
+
+Run `pnpm test:recovery` with `LEDGER_TEST_DOCKER_PROJECT` and `LEDGER_TEST_URL` set to a synthetic Compose stack. This deliberately terminates the worker, runs two workers against the same queue, and interrupts both PostgreSQL and Actual Budget. It restores the services and the default worker count afterward.
+
 ## Architecture and deployment status
 
 The React UI and a browser worker share TypeScript parsing and reconciliation code with the Fastify API, PostgreSQL-backed worker, and Actual connector. The API derives tenant context from a verified session and membership. PostgreSQL enforces row-level security for financial tables. The worker leases its PostgreSQL queue entries and uses a budget-level advisory lock plus isolated Actual subprocesses. When a commit is uncertain, it verifies stable import IDs against Actual before retrying.
 
-Local identity issues signed, expiring sessions. The local payment simulator applies signed events through the subscription lifecycle. Leaf Assistant provides deterministic help and receives the prompt text only. Shared statement storage uses the local filesystem. Local PDF processing requires a text layer. OFX/QFX ingest signed amounts as reported by the institution. The generic PDF parser expects dated, single-line records with signed amounts and marks detectable broken rows for review. Amounts that Actual cannot represent exactly in two decimal places are rejected during import.
+Local identity issues signed, expiring sessions. The local payment simulator applies signed checkout, renewal, failure, cancellation, and expiry events through the same state machine. Leaf Assistant can summarize recent completed shared imports for the selected workspace. It does not receive private drafts. Shared uploads use quota-limited local storage. Local PDF processing requires a text layer and an explicit transaction direction. OFX/QFX ingest signed amounts as reported by the institution. Amounts that Actual cannot represent exactly in two decimal places are rejected during import.
 
 The CDK foundation synthesizes encrypted private storage, a private PostgreSQL instance, Cognito, CloudFront, SQS, ECR, and IAM roles. Staging and production startup fail closed until live adapters are configured and integrated. Before deployment, implement the Cognito login and federation flows, real Razorpay and Bedrock providers, S3 quarantine scanning and Textract OCR, SQS dispatch, public Actual egress controls and Secrets Manager handling, ECS services and HTTPS routing, and the deployment workflow. A deployment also needs an AWS account and region, IAM deployment permissions, a domain and certificate, merchant configuration, an approved Bedrock model, and provider-level acceptance tests.
 
-Other remaining product work includes email delivery for invitations, verified company domains, organization SSO enforcement, custom category rules, configurable approval assignments, enterprise audit exports, retention and account export/deletion, and platform administration. The local billing UI supports plan changes and usage, with webhook tests for grace periods and halted subscriptions. Hosted monthly and annual checkout, renewal management, and cancellation are production work.
+Other remaining product work includes external email delivery, verified company domains, organization SSO enforcement, local MFA, custom category rules, configurable reviewer assignments, retention and account export/deletion, and platform administration. Premium workspace owners and admins can download the latest 10,000 audit events. Hosted Razorpay checkout and customer-managed subscriptions are production work.
 
-The automated suite covers recovery from an already partially applied Actual import. Coverage still needs process-kill and database-interruption drills, encrypted-budget acceptance, storage and OCR quota enforcement once the cloud adapters exist, and broader bank-specific PDF validation.
-#   l e d g e r l e a f  
- 
+The automated suite covers real OFX/QFX imports into an encrypted Actual budget. The Compose drill covers an expired worker lease, database and Actual outages, concurrent imports to one budget, and worker termination after Actual has written but before LedgerLeaf records a receipt. Scanned documents still require a real OCR provider or manual transcription, and bank-specific PDF layouts need broader validation.
+# ledgerleaf
+
