@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "statement": {
+    "id": "ee95a942-2d29-46aa-9d67-d01f332dc584",
+    "hash": "2167ab61da2ced7b332fc4de9058db2e810e09a76ff809cd53afd6daa9111215",
+    "filename": "statement.pdf",
+    "created": "2026-12-04T07:39:15.138Z",
+    "source": "LedgerLeaf synthetic checking statement\nOpening balance: 1000.00\n2026-02-03 Fern Coffee -12.50\n2026-02-04 Studio deposit +850.00\n2026-02-05 City Market -48.32\nClosing balance: 1789.18",
+    "lines": [
+      {
+        "id": "324108a87b6fee88fb28e7d191844fb2c2959d5bb7eb841ff909fdba9fdbae2e",
+        "sourceRow": 3,
+        "sourceAccount": "Checking",
+        "originalDate": "2026-02-03",
+        "originalDescription": "Fern Coffee",
+        "date": "2026-02-03",
+        "description": "Offline coffee edit",
+        "amount": -1250,
+        "currency": "USD",
+        "category": "Other",
+        "excluded": false,
+        "duplicateConfirmed": false
+      },
+      {
+        "id": "d734b7275d86f85fc23052a6cdbfe982e4473d4eb4367ad4a029c6113512abee",
+        "sourceRow": 4,
+        "sourceAccount": "Checking",
+        "originalDate": "2026-02-04",
+        "originalDescription": "Studio deposit",
+        "date": "2026-02-04",
+        "description": "Studio deposit",
+        "amount": 85000,
+        "currency": "USD",
+        "category": "Income",
+        "excluded": false,
+        "duplicateConfirmed": false
+      },
+      {
+        "id": "d5609e57c6df429629262ff4cceb0972f5b74fea2322883a2b1a5157a130a9d9",
+        "sourceRow": 5,
+        "sourceAccount": "Checking",
+        "originalDate": "2026-02-05",
+        "originalDescription": "City Market",
+        "date": "2026-02-05",
+        "description": "City Market",
+        "amount": -4832,
+        "currency": "USD",
+        "category": "Groceries",
+        "excluded": false,
+        "duplicateConfirmed": false
+      }
+    ],
+    "opening": 100000,
+    "closing": 178918,
+    "balanceCurrency": "USD",
+    "issues": [],
+    "balanceConfirmed": false
+  }
+}

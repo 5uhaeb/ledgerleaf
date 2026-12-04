@@ -1,0 +1,13 @@
+packages:
+  - apps/*
+  - packages/*
+
+overrides:
+  '@actual-app/crdt>uuid': 11.1.1
+
+onlyBuiltDependencies:
+  - '@actual-app/api'
+  - '@actual-app/sync-server'
+  - better-sqlite3
+  - bcrypt
+  - esbuild
